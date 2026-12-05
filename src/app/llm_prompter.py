@@ -4,10 +4,10 @@ from typing import List, Optional
 import backoff
 import openai  # for OpenAI API calls
 from dotenv import load_dotenv
-from langchain.chains.openai_functions import create_structured_output_chain
-from langchain.chat_models import ChatOpenAI
+from langchain.output_parsers.openai_functions import create_structured_output_chain
 from langchain.prompts import ChatPromptTemplate
 from langchain.schema import Document
+from langchain_openai import ChatOpenAI
 from tenacity import (
     retry,
     stop_after_attempt,
@@ -44,7 +44,7 @@ class LlmPrompter(BaseComponent):
         #                           model_kwargs={"temperature": 0, "max_length": 64})
         self.llm = ChatOpenAI(temperature=0, model_name=model, openai_api_key=os.getenv('OPENAI_API_KEY'))
 
-    @backoff.on_exception(backoff.expo, openai.error.RateLimitError)
+    @backoff.on_exception(backoff.expo, openai.RateLimitError)
     @retry(wait=wait_random_exponential(min=1, max=60), stop=stop_after_attempt(6))
     def run(self, document: Document,
             nodes: Optional[List[str]] = None,

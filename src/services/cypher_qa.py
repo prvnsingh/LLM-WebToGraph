@@ -1,4 +1,5 @@
 from langchain.chains import GraphCypherQAChain
+from langchain_openai import ChatOpenAI
 from app.llm import Llm
 from components.base_component import BaseComponent
 from datalayer.Neo4jDumper import Neo4jDumper

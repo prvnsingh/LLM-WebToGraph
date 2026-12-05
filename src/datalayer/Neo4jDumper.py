@@ -1,6 +1,7 @@
+import os
+
 from langchain.graphs import Neo4jGraph
 from langchain.graphs.graph_document import GraphDocument
-from neo4j import GraphDatabase
 
 from app import utils
 from components.base_component import BaseComponent
@@ -13,34 +14,22 @@ class Neo4jDumper(BaseComponent):
         config = utils.read_yaml_file(config_path)
         self.uri = config.get('neo4j').get('uri')
         self.username = config.get('neo4j').get('username')
-        self.password = config.get('neo4j').get('password')
+        self.password = os.getenv('NEO4J_PASSWORD', '')
+        if not self.password:
+            self.logger.warning('NEO4J_PASSWORD environment variable is not set')
         self.graph = Neo4jGraph(
             url=self.uri, username=self.username, password=self.password
         )
 
-    def dump_data(self, tx, data):
-        for key, value in data.items():
-            # Create a node for each key-value pair
-            tx.run(query="CREATE (n:Node {key: $key, value: $value})", key=key, value=value)
-            self.logger.info(f"Dumped data for {key}: {value} to neo4j")
-
+    # Deprecated: use run2() for proper graph document insertion
     def run(self, data):
-        try:
-            with GraphDatabase.driver(self.uri, auth=(self.username, self.password)) as driver:
-                with driver.session() as session:
-                    self.dump_data(session, data)
-            self.logger.info("Neo4j database connected successfully. and data dumped successfully.")
-        except Exception as e:
-            self.logger.error(f"Error while connecting to neo4j: {str(e)}")
-        finally:
-            session.close()
+        self.logger.warning("run() is deprecated, use run2() instead")
+        # Placeholder for legacy key-value dump (kept for backward compatibility)
+        self.logger.info("Deprecated run() called — use run2() for proper graph insertion")
 
     # New implementation using graph document
     def run2(self, data, document):
         try:
-            graph = Neo4jGraph(
-                url=self.uri, username=self.username, password=self.password
-            )
             # Construct a graph document
             graph_document = GraphDocument(
                 nodes=[map_to_base_node(node) for node in data.nodes],
@@ -48,7 +37,8 @@ class Neo4jDumper(BaseComponent):
                 source=document
             )
             # Store information into a graph
-            graph.add_graph_documents([graph_document])
+            self.graph.add_graph_documents([graph_document])
+            self.logger.info("Graph document stored successfully in Neo4j")
 
         except Exception as e:
             self.logger.error(f"Error while connecting to neo4j: {str(e)}")
