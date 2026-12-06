@@ -1,4 +1,5 @@
 import os
+from enum import Enum
 from typing import List, Optional
 
 import backoff
@@ -7,7 +8,9 @@ from dotenv import load_dotenv
 from langchain.output_parsers.openai_functions import create_structured_output_chain
 from langchain.prompts import ChatPromptTemplate
 from langchain.schema import Document
+from langchain_community.llms import HuggingFacePipeline
 from langchain_openai import ChatOpenAI
+from transformers import AutoModelForCausalLM, AutoTokenizer, pipeline
 from tenacity import (
     retry,
     stop_after_attempt,
@@ -17,6 +20,13 @@ from tenacity import (
 from app import utils
 from components.base_component import BaseComponent
 from datalayer.KnowledgeGraph import KnowledgeGraph
+
+
+class ModelBackend(str, Enum):
+    """Supported model backends."""
+    OPENAI = "openai"
+    LOCAL_HUGGINGFACE = "local_huggingface"
+
 from services.validation import validate_knowledge_graph_response, sanitize_entity_name, sanitize_relationship_type, ValidationError
 
 load_dotenv()
@@ -35,15 +45,50 @@ def get_schema():
 
 class LlmPrompter(BaseComponent):
 
-    def __init__(self, model: str):
+    def __init__(self, model: str, backend: ModelBackend = ModelBackend.OPENAI):
         super().__init__('LlmPrompter')
-
         self.model = model
-        # for huggingface hub models
-        # self.llm = HuggingFaceHub(repo_id='ValiantLabs/ShiningValiant', task='text-generation',
-        #                           huggingfacehub_api_token=os.getenv('HF_AUTH_TOKEN'),
-        #                           model_kwargs={"temperature": 0, "max_length": 64})
-        self.llm = ChatOpenAI(temperature=0, model_name=model, openai_api_key=os.getenv('OPENAI_API_KEY'))
+        self.backend = backend
+
+        if backend == ModelBackend.OPENAI:
+            self.llm = ChatOpenAI(
+                temperature=0,
+                model_name=model,
+                openai_api_key=os.getenv('OPENAI_API_KEY')
+            )
+            self.logger.info(f"Initialized OpenAI LLM: {model}")
+
+        elif backend == ModelBackend.LOCAL_HUGGINGFACE:
+            # HuggingFace Hub model configuration
+            hf_repo = os.getenv('HF_MODEL_REPO', 'ValiantLabs/ShiningValiant')
+            hf_token = os.getenv('HF_AUTH_TOKEN')
+
+            self.logger.info(f"Loading local model from {hf_repo}...")
+            tokenizer = AutoTokenizer.from_pretrained(hf_repo, token=hf_token)
+            model_obj = AutoModelForCausalLM.from_pretrained(
+                hf_repo,
+                torch_dtype="auto",
+                device_map="auto",
+                token=hf_token
+            )
+
+            # Create the pipeline
+            self.llm = HuggingFacePipeline(
+                pipeline=pipeline(
+                    "text-generation",
+                    model=model_obj,
+                    tokenizer=tokenizer,
+                    temperature=0,
+                    max_length=512,
+                    do_sample=True,
+                    top_p=0.95,
+                ),
+                model_kwargs={"token": hf_token}
+            )
+            self.logger.info(f"Initialized local HuggingFace LLM: {hf_repo}")
+
+        else:
+            raise ValueError(f"Unsupported backend: {backend}")
 
     @backoff.on_exception(backoff.expo, openai.RateLimitError)
     @retry(wait=wait_random_exponential(min=1, max=60), stop=stop_after_attempt(6))

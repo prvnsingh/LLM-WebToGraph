@@ -22,3 +22,7 @@ tenacity
 torch
 pyyaml
 spacy
+# Test dependencies
+pytest
+pytest-asyncio
+httpx
