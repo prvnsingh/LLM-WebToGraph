@@ -1,63 +1,108 @@
+import asyncio
 from typing import Union, List
 
-from langchain.document_loaders import AsyncHtmlLoader
-from langchain.document_transformers import BeautifulSoupTransformer
+from langchain_community.document_loaders import AsyncHtmlLoader
+from langchain_community.document_transformers import BeautifulSoupTransformer
 from app import utils
-from app.llm import Llm
+from app.llm_prompter import LlmPrompter
 from components.base_component import BaseComponent
 from datalayer.Neo4jDumper import Neo4jDumper
+from datalayer.datapreprocessor import DataPreprocessor
+from services.validation import validate_knowledge_graph_response
 
 
 class NameIdentityRetrievalForHtml(BaseComponent):
-    def __init__(self, model_name, data_path):
-
+    def __init__(self, model_name, data_path, chunk_size: int = 1000, chunk_overlap: int = 200):
         """
-        The __init__ function is called when the class is instantiated.
-        It sets up the initial values of all attributes for an instance of a class.
-        The self parameter refers to the current instance of a class, and it's required by Python.
+        Initialize the HTML knowledge graph extraction pipeline.
 
-        :param self: Represent the instance of the class
-        :param model_name: Specify the model name that we want to use for our predictions
-        :param data_path: Read the yaml file which contains the links to be scraped
-        :return: Nothing
+        :param model_name: OpenAI model name (e.g., 'gpt-3.5-turbo')
+        :param data_path: Path to datasources.yml
+        :param chunk_size: Size of text chunks for LLM processing
+        :param chunk_overlap: Overlap between chunks
         """
         super().__init__('NameIdentityRetrievalForHtml')
+        self.set_request_id('html')
         self.sources = utils.read_yaml_file(data_path)
         self.html_sources = self.sources.get('link', [])
-        # instantiating the openai llm model and neo4j connection
         self.neo4j_instance = Neo4jDumper(config_path='app/config.yml')
-        self.open_ai_llm = Llm(model=model_name)
+        self.llm_prompter = LlmPrompter(model=model_name)
+        self.preprocessor = DataPreprocessor(
+            datasource=data_path,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap
+        )
 
-    def run_async(self, **kwargs):
+    async def _process_single_url(self, link: str):
+        """Process a single URL asynchronously."""
+        url_id = f"{hash(link) & 0xFFFF:04x}"
+        self.set_request_id(url_id)
+        self.info(f'Processing HTML: {link}')
+        try:
+            loader = AsyncHtmlLoader(link)
+            html_docs = await loader.aload()
 
-        """
-        The run_async function is used to run the pipeline asynchronously.
-            It takes in a list of html sources and extracts knowledge graph from them using openai api.
-            The extracted knowledge graph is then dumped into neo4j database.
+            if not html_docs:
+                self.warning(f'No documents loaded from {link}, skipping')
+                return
 
-        :param self: Represent the instance of the object itself
-        :param **kwargs: Pass a variable number of keyword arguments to a function
-        :return: A list of all the knowledge graphs extracted from the html sources
-        """
-        for link in self.html_sources:
-            loader =AsyncHtmlLoader(link)
-            html = loader.load()
-            # html = loader.load()
             bs_transformer = BeautifulSoupTransformer()
-            docs_transformed = bs_transformer.transform_documents(html, tags_to_extract=["table"])
-            self.logger.info(docs_transformed[0].page_content[0:500])
+            docs_transformed = await bs_transformer.atransform_documents(
+                html_docs, tags_to_extract=["table"]
+            )
 
-            # setting up openai model and extracting knowledge graph
-            self.logger.info(f'loading model {self.open_ai_llm}')
+            if not docs_transformed:
+                self.warning(f'No tables extracted from {link}, skipping')
+                return
 
-            # just sending last few lines of csv as the token limit is limited of openai api free version.
-            # model should  be changed to claude2 (Anthropic) or premium openai api key should be used.
-            # response = self.open_ai_llm.extract_and_store_graph(document=docs_transformed[0])
-            tokens_cap = len(docs_transformed[0].page_content) - 4
-            response = self.open_ai_llm.run(input_text=docs_transformed[0].page_content[tokens_cap:])
-            # instantiating neo4jBD and dumping the knowledge graph
-            self.neo4j_instance.run(data=response)
-            self.logger.info(f'knowledge graph populated successfully for data source: {link}')
+            document = docs_transformed[0]
+            content_preview = document.page_content[:500]
+            self.info(f'Extracted content preview: {content_preview}...')
+
+            # Chunk the document for LLM processing
+            chunks = self.preprocessor.chunk_document(document)
+
+            for i, chunk in enumerate(chunks):
+                chunk_timer = self.llm_prompter.start_timer()
+                try:
+                    # Extract knowledge graph using LlmPrompter
+                    kg = self.llm_prompter.run(document=chunk)
+
+                    # Validate the response
+                    validation_errors = validate_knowledge_graph_response(kg)
+                    if validation_errors:
+                        self.warning(f"Chunk {i+1} validation: {validation_errors}")
+
+                    # Store in Neo4j using proper graph document insertion
+                    self.neo4j_instance.run2(data=kg, document=chunk)
+                    elapsed = self.llm_prompter.stop_timer()
+                    self.info(f"Chunk {i+1}/{len(chunks)} stored in {elapsed:.2f}s")
+
+                except Exception as e:
+                    elapsed = self.llm_prompter.stop_timer()
+                    self.error(f"Failed to process chunk {i+1} after {elapsed:.2f}s: {str(e)}")
+                    continue
+
+            self.info(f'Knowledge graph extraction completed for: {link}')
+
+        except Exception as e:
+            self.error(f'Error processing {link}: {str(e)}')
+
+    async def run_async(self, **kwargs):
+        """
+        Process all HTML sources asynchronously.
+        """
+        self.start_timer()
+        self.info(f'Starting async processing for {len(self.html_sources)} URLs')
+        tasks = [self._process_single_url(link) for link in self.html_sources]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        # Report results
+        successful = sum(1 for r in results if not isinstance(r, Exception))
+        failed = sum(1 for r in results if isinstance(r, Exception))
+        total_elapsed = self.stop_timer()
+
+        self.info(f"Async processing complete: {successful} successful, {failed} failed in {total_elapsed:.2f}s")
 
     def run(self, input: Union[str, List[float]]) -> str:
         pass

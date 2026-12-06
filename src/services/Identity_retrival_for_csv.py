@@ -1,48 +1,87 @@
-from langchain.document_loaders.csv_loader import CSVLoader
+from langchain_community.document_loaders import CSVLoader
 from app import utils
-from app.llm import Llm
+from app.llm_prompter import LlmPrompter
 from components.base_component import BaseComponent
 from datalayer.Neo4jDumper import Neo4jDumper
+from datalayer.datapreprocessor import DataPreprocessor
+from services.validation import validate_schema, validate_knowledge_graph_response
 
 
 class NameIdentityRetrievalForCsv(BaseComponent):
-    def __init__(self, model_name, data_path):
+    def __init__(self, model_name, data_path, chunk_size: int = 1000, chunk_overlap: int = 200):
         """
-        The __init__ function is called when the class is instantiated.
-        It sets up the instance of the class, and defines all its attributes.
-        The self parameter refers to an instance of a class, and it's required in order for Python to know which object you're referring to.
+        Initialize the CSV knowledge graph extraction pipeline.
 
-        :param self: Represent the instance of the class
-        :param model_name: Instantiate the openai llm model
-        :param data_path: Read the yaml file which contains the path to all csv files
-        :return: The instance of the class
+        :param model_name: OpenAI model name (e.g., 'gpt-3.5-turbo')
+        :param data_path: Path to datasources.yml
+        :param chunk_size: Size of text chunks for LLM processing
+        :param chunk_overlap: Overlap between chunks
         """
         super().__init__('NameIdentityRetrievalForCsv')
+        self.set_request_id('csv')
         self.sources = utils.read_yaml_file(data_path)
         self.csv_sources = self.sources.get('csv', [])
-        # instantiating the openai llm model and neo4j connection
         self.neo4j_instance = Neo4jDumper(config_path='app/config.yml')
-        self.open_ai_llm = Llm(model=model_name)
+        self.llm_prompter = LlmPrompter(model=model_name)
+        self.preprocessor = DataPreprocessor(
+            datasource=data_path,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap
+        )
+
+        # Validate schema on init
+        from app.llm import get_schema
+        schema_errors = validate_schema(get_schema())
+        if schema_errors:
+            self.logger.warning(f"Schema validation issues: {schema_errors}")
 
     def run(self, **kwargs):
         """
-        The run function is the main function of this module. It takes in a list of csv files and extracts knowledge graph from them using openai api.
-        The knowledge graph is then dumped into neo4j database.
-
-        :param self: Represent the instance of the class
-        :return: A tuple of the following:
+        Process all CSV sources, extract knowledge graphs, and store in Neo4j.
         """
-        for csvfile in self.csv_sources:
-            # loading the csv using langchain document loader for csv
-            loader = CSVLoader(file_path=csvfile)
-            data = loader.load()
+        self.start_timer()
+        total_chunks = 0
+        successful_chunks = 0
 
-            # setting up openai model and extracting knowledge graph
-            self.logger.info(f'loading model {self.open_ai_llm}')
-            # just sending last few lines of csv as the token limit is limited of openai api free version.
-            # model should  be changed to claude2 (Anthropic) or premium openai api key should be used.
-            # response = self.open_ai_llm.extract_and_store_graph(document=data[-1])
-            response = self.open_ai_llm.run(input_text=data[-1])
-            # instantiating neo4jBD and dumping the knowledge graph
-            self.neo4j_instance.run(data=response)
-            self.logger.info(f'knowledge graph populated successfully for data source: {csvfile}')
+        for csvfile in self.csv_sources:
+            self.info(f'Processing CSV: {csvfile}')
+            loader = CSVLoader(file_path=csvfile)
+            documents = loader.load()
+
+            if not documents:
+                self.warning(f'No documents loaded from {csvfile}, skipping')
+                continue
+
+            self.info(f'Loaded {len(documents)} document(s) from {csvfile}')
+
+            # Use the last document (contains most data)
+            document = documents[-1]
+
+            # Chunk the document for LLM processing
+            chunks = self.preprocessor.chunk_document(document)
+            total_chunks += len(chunks)
+
+            for i, chunk in enumerate(chunks):
+                chunk_timer = self.llm_prompter.start_timer()
+                try:
+                    # Extract knowledge graph using LlmPrompter
+                    kg = self.llm_prompter.run(document=chunk)
+
+                    # Validate the response
+                    validation_errors = validate_knowledge_graph_response(kg)
+                    if validation_errors:
+                        self.warning(f"Chunk {i+1} validation: {validation_errors}")
+
+                    # Store in Neo4j using proper graph document insertion
+                    self.neo4j_instance.run2(data=kg, document=chunk)
+                    elapsed = self.llm_prompter.stop_timer()
+                    self.info(f"Chunk {i+1}/{len(chunks)} stored in {elapsed:.2f}s")
+                    successful_chunks += 1
+
+                except Exception as e:
+                    elapsed = self.llm_prompter.stop_timer()
+                    self.error(f"Failed to process chunk {i+1} after {elapsed:.2f}s: {str(e)}")
+                    continue
+
+        total_elapsed = self.stop_timer()
+        self.info(f"Pipeline complete: {successful_chunks}/{total_chunks} chunks processed in {total_elapsed:.2f}s")

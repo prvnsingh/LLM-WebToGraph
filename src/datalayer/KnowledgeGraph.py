@@ -4,7 +4,7 @@ from langchain.graphs.graph_document import (
     Node as BaseNode,
     Relationship as BaseRelationship
 )
-from langchain.pydantic_v1 import Field, BaseModel
+from langchain.pydantic_v1 import Field, BaseModel, validator
 
 
 class Property(BaseModel):
@@ -12,16 +12,43 @@ class Property(BaseModel):
     key: str = Field(..., description="key")
     value: str = Field(..., description="value")
 
+    @validator('key', 'value', pre=True)
+    def sanitize_property(cls, v):
+        """Ensure property values are non-empty strings."""
+        if isinstance(v, str):
+            v = v.strip()
+            if not v:
+                raise ValueError("Property key/value cannot be empty")
+        return v
+
 
 class Node(BaseNode):
     properties: Optional[List[Property]] = Field(
         None, description="List of node properties")
+
+    @validator('id', 'type', pre=True)
+    def sanitize_node_fields(cls, v):
+        """Ensure node fields are non-empty strings."""
+        if isinstance(v, str):
+            v = v.strip()
+            if not v:
+                raise ValueError("Node id/type cannot be empty")
+        return v
 
 
 class Relationship(BaseRelationship):
     properties: Optional[List[Property]] = Field(
         None, description="List of relationship properties"
     )
+
+    @validator('type', pre=True)
+    def sanitize_rel_type(cls, v):
+        """Ensure relationship type is a non-empty string."""
+        if isinstance(v, str):
+            v = v.strip()
+            if not v:
+                raise ValueError("Relationship type cannot be empty")
+        return v
 
 
 class KnowledgeGraph(BaseModel):

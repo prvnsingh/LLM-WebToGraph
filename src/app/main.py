@@ -1,3 +1,4 @@
+import asyncio
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI
@@ -18,16 +19,8 @@ app = FastAPI(
 
 @app.get("/query_graph/{question}")
 def query_graph(question: str):
-
     """
-    The query_graph function takes a question as input and returns the answer to that question.
-    The function uses the CypherQa class from the cypher_qachain package, which is an implementation of
-    the QAChain algorithm for answering questions about graphs using GPT-3. The model used by this function
-    is gpt-3.5-turbo, which was trained on a dataset of ~100k questions and answers about graphs.
-
-    :param question: str: Pass the question to the function
-    :return: A htmlresponse object
-
+    Query the knowledge graph with a natural language question.
     """
     graph_cypher_qachain = CypherQa(model_name='gpt-3.5-turbo')
     response = graph_cypher_qachain.run(question)
@@ -35,32 +28,36 @@ def query_graph(question: str):
 
 
 @app.get("/generate_tags_from_html")
-async def generate_tags():
+async def generate_tags_from_html():
     """
-    The generate_tags function is a ReST endpoint that will generate the tags for all the data sources.
-    This function is called by an external service, such as Jenkins or Travis CI, to ensure that the tags are up-to-date.
-    The function returns a 200 status code if successful and 500 otherwise.
-
-    :return: A htmlresponse object with the content as 'successfully generated the knowledge from the data sources!!!' and status_code as 200
-
+    Process HTML sources asynchronously and generate knowledge graph.
     """
-    ner = NameIdentityRetrievalForHtml(model_name='gpt-3.5-turbo', data_path='datalayer/datasources.yml')
-    ner.run_async()  # asyncronous call since html pages can take time to load and scrape
-    return HTMLResponse(content='Successfully generated the knowledge from the data sources!!!', status_code=200)
+    ner = NameIdentityRetrievalForHtml(
+        model_name='gpt-3.5-turbo',
+        data_path='datalayer/datasources.yml'
+    )
+    # Run async processing
+    await ner.run_async()
+    return HTMLResponse(
+        content='Successfully generated the knowledge from the HTML data sources!!!',
+        status_code=200
+    )
 
 
 @app.get("/generate_tags_from_csv")
-def generate_tags():
+def generate_tags_from_csv():
     """
-    The generate_tags function is a ReST endpoint that will generate the tags for each of the data sources.
-        It uses the NameIdentityRetrievalForCsv class to accomplish this task.
-        The model_name and data_path are passed as parameters to this function.
-
-    :return: A htmlresponse object with the status code 200
+    Process CSV sources and generate knowledge graph.
     """
-    ner = NameIdentityRetrievalForCsv(model_name='gpt-3.5-turbo', data_path='datalayer/datasources.yml')
+    ner = NameIdentityRetrievalForCsv(
+        model_name='gpt-3.5-turbo',
+        data_path='datalayer/datasources.yml'
+    )
     ner.run()
-    return HTMLResponse(content='Successfully generated the knowledge from the data sources!!!', status_code=200)
+    return HTMLResponse(
+        content='Successfully generated the knowledge from the CSV data sources!!!',
+        status_code=200
+    )
 
 
 # health check route
