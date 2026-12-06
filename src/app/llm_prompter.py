@@ -17,6 +17,7 @@ from tenacity import (
 from app import utils
 from components.base_component import BaseComponent
 from datalayer.KnowledgeGraph import KnowledgeGraph
+from services.validation import validate_knowledge_graph_response, sanitize_entity_name, sanitize_relationship_type, ValidationError
 
 load_dotenv()
 
@@ -94,4 +95,39 @@ class LlmPrompter(BaseComponent):
         # Extract graph data using OpenAI functions
         extract_chain = self.get_extraction_chain(nodes, rels)
         data = extract_chain.run(document.page_content)
+
+        # Validate the LLM response
+        self.logger.info(f"Validating LLM response structure...")
+        validation_errors = validate_knowledge_graph_response(data)
+        if validation_errors:
+            self.logger.warning(f"Validation errors found: {validation_errors}")
+            # Attempt to fix common issues
+            data = self._attempt_fix_response(data, validation_errors)
+
         return data
+
+    def _attempt_fix_response(self, data: dict, errors: list) -> dict:
+        """Attempt to fix common validation issues in LLM response."""
+        fixed = data.copy()
+
+        # Fix nodes with missing/invalid names
+        if "nodes" in fixed and isinstance(fixed["nodes"], list):
+            for i, node in enumerate(fixed["nodes"]):
+                if isinstance(node, dict):
+                    if "name" in node and isinstance(node["name"], str):
+                        node["name"] = sanitize_entity_name(node["name"])
+                    if "type" in node and isinstance(node["type"], str):
+                        node["type"] = node["type"].lower()
+
+        # Fix relationships with missing/invalid names
+        if "relationships" in fixed and isinstance(fixed["relationships"], list):
+            for i, rel in enumerate(fixed["relationships"]):
+                if isinstance(rel, dict):
+                    if "source" in rel and isinstance(rel["source"], str):
+                        rel["source"] = sanitize_entity_name(rel["source"])
+                    if "target" in rel and isinstance(rel["target"], str):
+                        rel["target"] = sanitize_entity_name(rel["target"])
+                    if "type" in rel and isinstance(rel["type"], str):
+                        rel["type"] = sanitize_relationship_type(rel["type"])
+
+        return fixed

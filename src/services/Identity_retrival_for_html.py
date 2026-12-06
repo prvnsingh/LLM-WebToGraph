@@ -8,6 +8,7 @@ from app.llm_prompter import LlmPrompter
 from components.base_component import BaseComponent
 from datalayer.Neo4jDumper import Neo4jDumper
 from datalayer.datapreprocessor import DataPreprocessor
+from services.validation import validate_knowledge_graph_response
 
 
 class NameIdentityRetrievalForHtml(BaseComponent):
@@ -21,6 +22,7 @@ class NameIdentityRetrievalForHtml(BaseComponent):
         :param chunk_overlap: Overlap between chunks
         """
         super().__init__('NameIdentityRetrievalForHtml')
+        self.set_request_id('html')
         self.sources = utils.read_yaml_file(data_path)
         self.html_sources = self.sources.get('link', [])
         self.neo4j_instance = Neo4jDumper(config_path='app/config.yml')
@@ -33,13 +35,15 @@ class NameIdentityRetrievalForHtml(BaseComponent):
 
     async def _process_single_url(self, link: str):
         """Process a single URL asynchronously."""
-        self.logger.info(f'Processing HTML: {link}')
+        url_id = f"{hash(link) & 0xFFFF:04x}"
+        self.set_request_id(url_id)
+        self.info(f'Processing HTML: {link}')
         try:
             loader = AsyncHtmlLoader(link)
             html_docs = await loader.aload()
 
             if not html_docs:
-                self.logger.warning(f'No documents loaded from {link}, skipping')
+                self.warning(f'No documents loaded from {link}, skipping')
                 return
 
             bs_transformer = BeautifulSoupTransformer()
@@ -48,41 +52,57 @@ class NameIdentityRetrievalForHtml(BaseComponent):
             )
 
             if not docs_transformed:
-                self.logger.warning(f'No tables extracted from {link}, skipping')
+                self.warning(f'No tables extracted from {link}, skipping')
                 return
 
             document = docs_transformed[0]
             content_preview = document.page_content[:500]
-            self.logger.info(f'Extracted content preview: {content_preview}...')
+            self.info(f'Extracted content preview: {content_preview}...')
 
             # Chunk the document for LLM processing
             chunks = self.preprocessor.chunk_document(document)
 
             for i, chunk in enumerate(chunks):
-                self.logger.info(f'Extracting chunk {i+1}/{len(chunks)} from {link} ({len(chunk.page_content)} chars)')
+                chunk_timer = self.llm_prompter.start_timer()
                 try:
                     # Extract knowledge graph using LlmPrompter
                     kg = self.llm_prompter.run(document=chunk)
 
+                    # Validate the response
+                    validation_errors = validate_knowledge_graph_response(kg)
+                    if validation_errors:
+                        self.warning(f"Chunk {i+1} validation: {validation_errors}")
+
                     # Store in Neo4j using proper graph document insertion
                     self.neo4j_instance.run2(data=kg, document=chunk)
-                    self.logger.info(f'Chunk {i+1}/{len(chunks)} stored successfully')
+                    elapsed = self.llm_prompter.stop_timer()
+                    self.info(f"Chunk {i+1}/{len(chunks)} stored in {elapsed:.2f}s")
+
                 except Exception as e:
-                    self.logger.error(f'Failed to process chunk {i+1}: {str(e)}')
+                    elapsed = self.llm_prompter.stop_timer()
+                    self.error(f"Failed to process chunk {i+1} after {elapsed:.2f}s: {str(e)}")
                     continue
 
-            self.logger.info(f'Knowledge graph extraction completed for: {link}')
+            self.info(f'Knowledge graph extraction completed for: {link}')
 
         except Exception as e:
-            self.logger.error(f'Error processing {link}: {str(e)}')
+            self.error(f'Error processing {link}: {str(e)}')
 
     async def run_async(self, **kwargs):
         """
         Process all HTML sources asynchronously.
         """
+        self.start_timer()
+        self.info(f'Starting async processing for {len(self.html_sources)} URLs')
         tasks = [self._process_single_url(link) for link in self.html_sources]
-        await asyncio.gather(*tasks, return_exceptions=True)
-        self.logger.info('All HTML sources processed')
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        # Report results
+        successful = sum(1 for r in results if not isinstance(r, Exception))
+        failed = sum(1 for r in results if isinstance(r, Exception))
+        total_elapsed = self.stop_timer()
+
+        self.info(f"Async processing complete: {successful} successful, {failed} failed in {total_elapsed:.2f}s")
 
     def run(self, input: Union[str, List[float]]) -> str:
         pass

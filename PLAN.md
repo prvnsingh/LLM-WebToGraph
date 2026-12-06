@@ -105,8 +105,8 @@
 Phase 1.2 (fix deprecated imports) ✅ DONE
 Phase 1.3 (use run2 for proper graph insertion) ✅ DONE
 Phase 2.1 (wire up LlmPrompter) ✅ DONE
-Phase 2.2 (fix chunking)
-Phase 2.3 (async HTML fetching)
+Phase 2.2 (fix chunking) ✅ DONE
+Phase 2.3 (async HTML fetching) ✅ DONE
 Phase 3.1-3.3 (code quality)
 Phase 4.x (future)
 ```
@@ -149,6 +149,34 @@ Phase 4.x (future)
 ### requirements.txt
 - Added `langchain-openai`, `langchain-community`, `langchain-neo4j`
 - Reorganized for clarity
+
+### Phase 2 Changes
+
+#### datapreprocessor.py
+- Implemented proper chunking with `RecursiveCharacterTextSplitter`
+- Configurable `chunk_size` (default 1000) and `chunk_overlap` (default 200)
+- `chunk_document()` and `chunk_documents()` methods for flexible usage
+- Graceful fallback on chunking errors
+
+#### Identity_retrival_for_csv.py
+- Integrated DataPreprocessor for chunking
+- Processes all chunks sequentially with error handling per chunk
+- Added configurable chunk parameters to constructor
+
+#### Identity_retrival_for_html.py
+- Converted to async with `aload()` and `atransform_documents()`
+- Uses `asyncio.gather()` for parallel URL processing
+- Each URL's content is chunked and processed
+- Added comprehensive error handling
+
+#### main.py
+- Added `asyncio` import
+- `/generate_tags_from_html` endpoint now properly awaits async processing
+- Added async/await pattern throughout
+
+#### ui.py
+- Improved feedback messages with ✅/❌ emojis
+- Consistent button labels describing actions
 
 ## Notes
 

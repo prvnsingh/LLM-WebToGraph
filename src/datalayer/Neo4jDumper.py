@@ -29,6 +29,7 @@ class Neo4jDumper(BaseComponent):
 
     # New implementation using graph document
     def run2(self, data, document):
+        self.start_timer()
         try:
             # Construct a graph document
             graph_document = GraphDocument(
@@ -36,9 +37,17 @@ class Neo4jDumper(BaseComponent):
                 relationships=[map_to_base_relationship(rel) for rel in data.rels],
                 source=document
             )
+
             # Store information into a graph
             self.graph.add_graph_documents([graph_document])
-            self.logger.info("Graph document stored successfully in Neo4j")
+            elapsed = self.stop_timer()
+
+            node_count = len(data.nodes)
+            rel_count = len(data.rels)
+            source_preview = str(document)[:100] if document else "N/A"
+            self.info(f"Stored {node_count} nodes, {rel_count} relationships in {elapsed:.2f}s (source: {source_preview}...)")
 
         except Exception as e:
-            self.logger.error(f"Error while connecting to neo4j: {str(e)}")
+            elapsed = self.stop_timer()
+            self.error(f"Failed to store graph document after {elapsed:.2f}s: {str(e)}")
+            raise  # Re-raise so caller can handle
